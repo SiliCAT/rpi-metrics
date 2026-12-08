@@ -17,7 +17,7 @@ sudo bash exporters/install.sh
 
 安装器会先停止并禁用本套件有归属标记的旧 `smartctl_exporter.service`，清除运行期启用关系，确认没有残留同名进程，再删除其单元及二进制。重新加载后要求旧单元为 `not-found`；不再安装或启用它。
 
-如存在来源不明的旧单元、符号链接（含 mask）、生效的 drop-in、孤立二进制或残留进程，安装器拒绝自动迁移；先人工核对归属及运行状态，不要强行删除。脚本不修改 `smartd` / `smartmontools.service`，其屏蔽策略由 SMART 采集部署另行管理。其他来源的服务或人工启动的 SMART 工具不属于本组件管理范围。
+如存在来源不明的旧单元、符号链接（含 mask）、生效的 drop-in、孤立二进制或残留进程，安装器拒绝自动迁移；先人工核对归属及运行状态，不要强行删除。脚本不修改 `smartd` / `smartmontools.service`。依据 Raspi4 长期实机使用结论，smartd 可以与 smart-metrics 共存，无需为本监控部署停止、禁用或 mask smartd；已有 mask 也不会由部署脚本自动解除。其他来源的服务或人工启动的 SMART 工具不属于本组件管理范围。
 
 ## 卸载
 

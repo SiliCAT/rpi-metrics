@@ -6,9 +6,11 @@
 
 经过分阶段实机验证，目前四盘等频采集已稳定运行，故正式版本取消 BX100 的特殊调度策略，但保留错峰轮询及通用安全保护机制。这一结果不代表原版 exporter 的兼容性问题已经解决，也不意味着 BX100 在其他硬件环境中必然存在同样的问题。
 
+根据 Raspi4 的长期实机使用结论，`smartmontools.service`（smartd）未出现上述兼容性问题，允许其与 smart-metrics 共存；不要求停止、禁用或 mask smartd。禁止旧版 `smartctl_exporter` 参与采集，并继续检查残留的 smartctl 进程。采集锁仅保证本采集器自身互斥，不能保证与 smartd 内部查询完全错峰；本次修订后的共存运行仍需实机回归验收。
+
 在不增加常驻进程、采集端口、Prometheus scrape Job 和额外解析器软件包的前提下，使用 systemd timer、Bash、smartctl 与 POSIX awk 实现固定槽位的单盘 SMART 属性采集，并通过现有 node_exporter textfile collector 交付指标。无需 jq。
 
-每 90 秒推进一个槽位，顺序固定，每次最多查询一块 SSD；禁止自动扫描、并发查询及立即重试。唯一的硬件查询命令为：
+每 90 秒推进一个槽位，顺序固定，每次最多查询一块 SSD；本采集器禁止自动扫描、自身并发查询及立即重试。唯一的硬件查询命令为：
 
 ```bash
 /usr/sbin/smartctl -d sat -A "$device"
@@ -58,22 +60,21 @@ ls -l /dev/disk/by-id/ata-CT2000MX500SSD1_2335E870D7BE \
 ## 4. 启动与开机自启
 
 ```bash
-sudo systemctl stop smartmontools.service smartctl_exporter.service
-systemctl is-active smartmontools.service smartctl_exporter.service
-sudo pgrep -ax smartd || true
+systemctl show -p LoadState smartctl_exporter.service
+sudo pgrep -ax smartctl_export || true
 sudo pgrep -ax smartctl || true
 ```
 
-确认两个服务均未运行（未安装也可），没有遗留 SMART 查询进程，再执行：
+确认旧版 smartctl_exporter 已退役（LoadState=not-found），无 smartctl_exporter 或 smartctl 残留进程。若旧版 Exporter 仍存在，先按 exporters/README.md 完成退役或人工处理归属冲突。smartd 的启用及运行状态保持原样，再执行：
 
 ```bash
 sudo systemctl start smart-metrics.timer
 systemctl list-timers smart-metrics.timer --no-pager
 ```
 
-运行期间不应运行其他 SMART 工具、smartd 或 smartctl_exporter。脚本使用非阻塞排他锁，并检查已知 SMART 进程，但不能约束任意外部工具。不要在 Timer 运行期间手动启动 oneshot 服务，以免额外推进槽位。
+运行期间允许 smartd 正常运行，但禁止 smartctl_exporter；避免手工发起可能重叠的 smartctl 查询。脚本使用非阻塞排他锁，并检查 smartctl_exporter 和 smartctl 进程，但不能约束任意外部工具或 smartd 内部查询。不要在 Timer 运行期间手动启动 oneshot 服务，以免额外推进槽位。
 
-完成第 5、7 节验收后，如需开机自启，应先确保竞争采集服务在重启后也不会自动启动（例如通过现有部署中的 mask 策略），然后执行：
+完成第 5、7 节验收后，如需开机自启，应先确认旧版 smartctl_exporter 已彻底退役、重启后不会重新激活；无需修改 smartd 的启用状态，然后执行：
 
 ```bash
 sudo systemctl enable smart-metrics.timer
@@ -167,7 +168,7 @@ systemctl show -p ActiveState -p SubState smart-metrics.service
 sudo pgrep -ax smartctl || true
 ```
 
-确认 service 已退出且无残留进程；若仍在执行，等待其正常退出并重新检查。若存在 D-State 或其他存储异常，不继续升级，不删除锁或运行目录。原有竞争采集服务也须保持停止。
+确认 service 已退出且无残留进程；若仍在执行，等待其正常退出并重新检查。若存在 D-State 或其他存储异常，不继续升级，不删除锁或运行目录。旧版 smartctl_exporter 须保持退役；smartd 不需要停止。
 
 ```bash
 sudo bash ./install.sh
@@ -182,6 +183,7 @@ sudo systemctl start smart-metrics.timer
 
 - Journal 按固定槽位 0 → 1 → 2 → 3 → 0 循环（升级可能从任意槽位开始），无策略性跳过；每次仅查询一块磁盘。
 - 四盘的查询成功状态、采样时间、计划周期及设备标签符合第 5、6 节要求；检查 Prometheus/Grafana 既有查询和指标的连续性。
+- 若 smartd 正常运行，确认不再因其常驻而阻断 smart-metrics 的采集，并观察两者共存时的存储链路稳定性。
 - 无新增 UAS Abort、USB Reset、USB Disconnect、I/O Error、Hung Task、LVM Timeout 等存储故障；按升级开始时间核查本机及中央日志，不仅依赖 Dashboard 的滚动统计窗口。
 - 脚本输出 BEGIN、END、FAIL 等诊断日志；查询失败也可通过 `smart_query_success` 查询。失败时检查样本年龄，不将旧样本视为本次采集成功。
 
@@ -192,7 +194,7 @@ sudo systemctl stop smart-metrics.timer smart-metrics.service
 sudo pgrep -ax smartctl || true
 ```
 
-出现新增存储链路故障立即停止，不等待回归观察期结束。此操作保留采样、轮询状态和部署文件，不是卸载。确认遗留 smartctl 已退出且存储状态已核实之前，不重新启动 smartd 或其他采集器。
+出现新增存储链路故障立即停止，不等待回归观察期结束。此操作保留采样、轮询状态和部署文件，不是卸载。确认遗留 smartctl 已退出且存储状态已核实之前，不主动启动额外的 SMART 查询；若故障调查期间人工停止了 smartd，应在确认链路安全后再决定是否恢复。
 
 ## 9. 完整卸载（install 的逆操作）
 
@@ -225,7 +227,7 @@ sudo bash ./uninstall.sh
 
 ### 9.2 卸载边界
 
-本项目未修改其他组件的安装或配置，因此卸载不删除 smartmontools、node_exporter、lvm-metrics、zfs_exporter、rsyslog 等软件和共享目录，不修改 Prometheus/Grafana 配置，不重新启动此前手动停止的 smartd / smartctl_exporter。若确实要恢复原采集方式，应在确认磁盘及链路安全后另行决定，而不是由卸载脚本自动恢复。
+本项目未修改其他组件的安装或配置，因此卸载不删除 smartmontools、node_exporter、lvm-metrics、zfs_exporter、rsyslog 等软件和共享目录，不修改 Prometheus/Grafana 配置，不改变 smartd 的运行或启用状态，也不自动恢复旧版 smartctl_exporter。若确实要恢复原采集方式，应在确认磁盘及链路安全后另行决定，而不是由卸载脚本自动恢复。
 
 历史 journal、中央 rsyslog/Loki 日志、Prometheus TSDB 历史样本、Shell 历史等不主动清除。删除 `smart.prom` 后，正常成功的下一轮 scrape 将使对应时间序列进入 stale 状态，历史区间仍可查询。手工添加的 systemd drop-in、其他部署之外的配置、用户下载的压缩包及解包目录不属于 install 的产物，不自动删除。同名文件若在安装之前已存在且未备份，无法恢复其原始内容。卸载假定本项目路径由 smart-metrics 专用，且没有并发的人工安装、启动等管理操作。
 

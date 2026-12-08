@@ -10,7 +10,7 @@ usage() {
         '  exporters  Node Exporter + ZFS Exporter' \
         '  metrics    LVM + SMART + Throttled (existing textfile directory required)' \
         'Selected Metrics timers must be stopped before deployment.' \
-        'SMART requires smartd persistently masked or absent, and the old exporter removed.' \
+        'SMART requires the old smartctl_exporter removed; smartd may remain running.' \
         'Installation/activation is fail-fast, not transactional; no automatic rollback.'
 }
 
@@ -66,23 +66,12 @@ if (( ! with_exporters )); then
     [[ -d /var/lib/node_exporter/textfile ]] || fail 'Install exporters first: textfile directory missing'
 fi
 
-# The system's smartd policy is a prerequisite, not an implicit side effect.
-check_smartd() {
-    local unit load state enabled
-    for unit in smartmontools.service smartd.service; do
-        load=$(load_state "$unit") || return 1
-        case "$load" in not-found) continue ;; masked) ;; *) fail "$unit must be persistently masked or absent before SMART deployment" ;; esac
-        enabled=$("$CTL" show -p UnitFileState --value "$unit") || fail "Cannot inspect $unit"
-        state=$("$CTL" show -p ActiveState --value "$unit") || fail "Cannot inspect $unit"
-        [[ "$enabled" == masked && ( "$state" == inactive || "$state" == failed ) ]] || fail "$unit must be persistently masked and stopped (not masked-runtime)"
-    done
-}
+# smartd is allowed to coexist; guard against the retired exporter and smartctl.
 check_smart_exclusive() {
     local proc rc load
-    check_smartd
     load=$(load_state smartctl_exporter.service) || return 1
     [[ "$load" == not-found ]] || fail 'Old smartctl_exporter.service still exists; retire it using the exporters installer or resolve ownership manually'
-    for proc in smartd smartctl_export smartctl; do
+    for proc in smartctl_export smartctl; do
         if /usr/bin/pgrep -x "$proc" >/dev/null; then
             fail "Competing SMART process: $proc"
         else
@@ -93,7 +82,6 @@ check_smart_exclusive() {
 }
 if (( with_smart )); then
     [[ -x /usr/bin/pgrep ]] || fail 'Missing pgrep'
-    check_smartd
     # Full deployment delegates retirement of the old managed exporter to D01.
     if (( ! with_exporters )); then check_smart_exclusive; fi
 fi

@@ -24,15 +24,13 @@ log() { printf '%s\n' "$*" >&2; }
 # smartctl process before starting another query (e.g. uninterruptible I/O).
 exec 9>"$STATE/lock"
 /usr/bin/flock -n 9 || { log 'Previous invocation still holds lock'; exit 1; }
-if /usr/bin/pgrep -x smartd >/dev/null || /usr/bin/pgrep -x smartctl_export >/dev/null || /usr/bin/pgrep -x smartctl >/dev/null; then
+if /usr/bin/pgrep -x smartctl_export >/dev/null || /usr/bin/pgrep -x smartctl >/dev/null; then
     log 'Another SMART process is running; no query issued'; exit 1
 fi
 # smartctl_exporter has a long comm name; use systemd status as well.
-for unit in smartmontools.service smartctl_exporter.service; do
-    if /usr/bin/systemctl is-active --quiet "$unit"; then
-        log "$unit is active; no query issued"; exit 1
-    fi
-done
+if /usr/bin/systemctl is-active --quiet smartctl_exporter.service; then
+    log 'smartctl_exporter.service is active; no query issued'; exit 1
+fi
 
 # All runtime data is per-boot. Temporary files never have a .prom suffix.
 work=$(/usr/bin/mktemp -d "$STATE/work.XXXXXX")
