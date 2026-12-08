@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect Raspberry Pi firmware throttling metrics every 15 seconds
+
+[Timer]
+OnBootSec=15s
+OnUnitActiveSec=15s
+AccuracySec=1s
+Unit=raspi-throttled-metrics.service
+
+[Install]
+WantedBy=timers.target

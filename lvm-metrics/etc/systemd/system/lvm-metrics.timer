@@ -1,0 +1,12 @@
+# Managed by: lvm-metrics
+[Unit]
+Description=Collect LVM thin pool metrics every minute
+
+[Timer]
+OnActiveSec=1s
+OnUnitActiveSec=60s
+AccuracySec=1s
+Unit=lvm-metrics.service
+
+[Install]
+WantedBy=timers.target

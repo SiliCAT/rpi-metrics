@@ -1,0 +1,14 @@
+# Managed by: lvm-metrics
+[Unit]
+Description=Collect LVM thin pool metrics for Node Exporter
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0022
+TimeoutStartSec=10s
+TimeoutStopSec=3s
+NoNewPrivileges=yes
+ExecStart=/bin/bash -ec 'tmp=$$(/usr/bin/mktemp /var/lib/node_exporter/textfile/.lvm.prom.tmp.XXXXXX); trap "/usr/bin/rm -f -- $$tmp" EXIT; /usr/local/bin/lvm-metrics default/IncusThinPool pogobulk/IncusThinPool > "$$tmp"; /usr/bin/chmod 0644 "$$tmp"; /usr/bin/mv -fT -- "$$tmp" /var/lib/node_exporter/textfile/lvm.prom'
+ExecStopPost=/bin/sh -c 'if [ "$$SERVICE_RESULT" != success ]; then /usr/bin/rm -f -- /var/lib/node_exporter/textfile/lvm.prom; fi'

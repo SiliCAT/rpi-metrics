@@ -1,0 +1,91 @@
+#!/bin/bash
+# lvm-metrics v0.0.1 — read-only DM thin-pool metrics; stdout only.
+set -euo pipefail
+export LC_ALL=C
+
+fail() { printf '[lvm-metrics] %s\n' "$*" >&2; exit 1; }
+(( $# > 0 )) || fail 'Usage: lvm-metrics VG/POOL [VG/POOL ...]'
+
+# Restrict names to the LVM name alphabet (no escaping needed in labels).
+for spec in "$@"; do
+    [[ $spec =~ ^[A-Za-z0-9_.+][A-Za-z0-9_.+-]*/[A-Za-z0-9_.+][A-Za-z0-9_.+-]*$ ]] \
+        || fail "Invalid VG/POOL: $spec"
+    vg=${spec%/*}; pool=${spec#*/}
+    [[ $vg != . && $vg != .. && $pool != . && $pool != .. ]] \
+        || fail "Invalid VG/POOL: $spec"
+done
+
+# No LVM metadata scan, no device activation, no metadata commit on status.
+status=$(/usr/bin/timeout -k 1s 2s /usr/sbin/dmsetup status --noflush --target thin-pool) \
+    || fail 'dmsetup status failed or timed out'
+table=$(/usr/bin/timeout -k 1s 2s /usr/sbin/dmsetup table --target thin-pool) \
+    || fail 'dmsetup table failed or timed out'
+
+# Capture the whole result before publishing anything on stdout.
+metrics=$(printf '%s\n' "$table" '@STATUS@' "$status" | /usr/bin/awk -v specs="$*" '
+function die(msg) { print "[lvm-metrics] " msg > "/dev/stderr"; bad=1; exit 1 }
+function uint(x) { return x ~ /^[0-9]+$/ && x+0 <= 9007199254740991 }
+function dm_escape(x) { gsub(/-/, "--", x); return x }
+function blocks(x, a) {
+    return split(x,a,"/")==2 && uint(a[1]) && uint(a[2]) && a[2]+0>0 && a[1]+0<=a[2]+0
+}
+function bytes(n, unit, val) {
+    val=n*unit
+    if (val>9007199254740991) die("capacity exceeds exact awk integer range")
+    return val
+}
+function header(name, help) { printf "# HELP %s %s\n# TYPE %s gauge\n",name,help,name }
+function sample(name, i, val) { printf "%s{%s} %.0f\n",name,labels[i],val }
+BEGIN {
+    n=split(specs, args, " ")
+    for(i=1;i<=n;i++) {
+        split(args[i],p,"/")
+        k=dm_escape(p[1]) "-" dm_escape(p[2]) "-tpool:"
+        if(k in wanted) die("duplicate pool: " args[i])
+        wanted[k]=i
+        labels[i]="vg=\"" p[1] "\",pool=\"" p[2] "\""
+    }
+    split("rw ro out_of_data_space fail", modes, " ")
+}
+$0=="@STATUS@" { in_status=1; next }
+NF==0 { next }
+!($1 in wanted) { next }
+{
+    i=wanted[$1]
+    if ($4!="thin-pool" || $2!="0" || !uint($3) || $3+0==0) die("invalid target geometry: " $1)
+    if (!in_status) {
+        if (++tseen[i]!=1 || NF<8 || !uint($7) || $7+0<128 || $7+0>2097152 || $7%128!=0)
+            die("invalid or duplicate table: " $1)
+        chunk[i]=($7+0)*512
+        sectors[i]=$3+0
+        next
+    }
+    if (++sseen[i]!=1) die("duplicate status: " $1)
+    if (!tseen[i] || sectors[i]!=$3+0) die("table/status mismatch: " $1)
+    if ($5=="Fail" && NF==5) { mode[i]="fail"; next }
+    if (NF<12 || !uint($5) || !blocks($6,m) || !blocks($7,d)) die("invalid status counters: " $1)
+    if ($9!="rw" && $9!="ro" && $9!="out_of_data_space") die("unknown pool mode: " $1)
+    if ($12!="-" && $12!="needs_check") die("unknown needs_check field: " $1)
+    mode[i]=$9
+    needs[i]=($12=="needs_check") ? 1 : 0
+    du[i]=bytes(d[1]+0,chunk[i]); ds[i]=bytes(d[2]+0,chunk[i])
+    mu[i]=bytes(m[1]+0,4096); ms[i]=bytes(m[2]+0,4096)
+    capacity[i]=1
+}
+END {
+    if (bad) exit 1
+    for(i=1;i<=n;i++) if(tseen[i]!=1 || sseen[i]!=1) die("pool missing or inactive: " args[i])
+    header("lvm_thin_pool_data_size_bytes","Thin pool data capacity in bytes.")
+    for(i=1;i<=n;i++) if(capacity[i]) sample("lvm_thin_pool_data_size_bytes",i,ds[i])
+    header("lvm_thin_pool_data_used_bytes","Allocated thin pool data in bytes.")
+    for(i=1;i<=n;i++) if(capacity[i]) sample("lvm_thin_pool_data_used_bytes",i,du[i])
+    header("lvm_thin_pool_metadata_size_bytes","Thin pool metadata capacity in bytes.")
+    for(i=1;i<=n;i++) if(capacity[i]) sample("lvm_thin_pool_metadata_size_bytes",i,ms[i])
+    header("lvm_thin_pool_metadata_used_bytes","Used thin pool metadata in bytes.")
+    for(i=1;i<=n;i++) if(capacity[i]) sample("lvm_thin_pool_metadata_used_bytes",i,mu[i])
+    header("lvm_thin_pool_state","Reported thin pool mode; one for the active state.")
+    for(i=1;i<=n;i++) for(j=1;j<=4;j++) printf "lvm_thin_pool_state{%s,state=\"%s\"} %d\n",labels[i],modes[j],(mode[i]==modes[j])
+    header("lvm_thin_pool_needs_check","Whether thin pool metadata requires checking.")
+    for(i=1;i<=n;i++) if(capacity[i]) sample("lvm_thin_pool_needs_check",i,needs[i])
+}') || fail 'Thin pool metric validation failed'
+printf '%s\n' "$metrics"

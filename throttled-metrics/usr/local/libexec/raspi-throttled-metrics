@@ -1,0 +1,46 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+
+# Explicit paths are also accepted for isolated tests without Raspberry Pi hardware.
+if (( $# != 0 && $# != 2 )); then
+    echo 'Usage: raspi-throttled-metrics [input-file output-file]' >&2
+    exit 2
+fi
+src=${1:-/sys/kernel/raspi-throttled/throttled}
+dst=${2:-/var/lib/node_exporter/textfile/raspi_throttled.prom}
+dir=$(dirname -- "$dst")
+
+# No .prom suffix on the temporary file: node_exporter must never see partial data.
+tmp=$(mktemp "$dir/.raspi-throttled.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+
+conditions=(under_voltage arm_frequency_capped throttled soft_temperature_limit)
+{
+    printf '# HELP raspi_throttled_read_success Whether the most recent firmware query succeeded.\n'
+    printf '# TYPE raspi_throttled_read_success gauge\n'
+    if raw=$(timeout -k 1s 4s cat -- "$src" 2>/dev/null) && [[ $raw =~ ^0x[0-9a-f]{8}$ ]]; then
+        value=$((16#${raw:2}))
+        printf 'raspi_throttled_read_success 1\n'
+        printf '# HELP raspi_throttled_raw Raw 32-bit firmware status word.\n'
+        printf '# TYPE raspi_throttled_raw gauge\n'
+        printf 'raspi_throttled_raw %u\n' "$value"
+        printf '# HELP raspi_throttled_current Current firmware condition bit.\n'
+        printf '# TYPE raspi_throttled_current gauge\n'
+        for i in 0 1 2 3; do
+            printf 'raspi_throttled_current{condition="%s"} %d\n' "${conditions[i]}" "$(( (value >> i) & 1 ))"
+        done
+        printf '# HELP raspi_throttled_historical Firmware historical condition bit; not an event counter.\n'
+        printf '# TYPE raspi_throttled_historical gauge\n'
+        for i in 0 1 2 3; do
+            printf 'raspi_throttled_historical{condition="%s"} %d\n' "${conditions[i]}" "$(( (value >> (i + 16)) & 1 ))"
+        done
+    else
+        # Replace old samples with an explicit query failure. Never invent zero flags.
+        printf 'raspi_throttled_read_success 0\n'
+    fi
+} > "$tmp"
+chmod 0644 "$tmp"
+mv -fT -- "$tmp" "$dst"

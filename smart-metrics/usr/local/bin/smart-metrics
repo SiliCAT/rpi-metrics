@@ -1,0 +1,173 @@
+#!/bin/bash
+# smart-metrics v0.0.2-awk -- one fixed ATA device per invocation, no scan/retry.
+set -euo pipefail
+export LC_ALL=C
+umask 022
+
+STATE=/run/smart-metrics
+TEXTDIR=/var/lib/node_exporter/textfile
+OUT=$TEXTDIR/smart.prom
+BYID=/dev/disk/by-id
+
+# Fixed device order; keep slot identities stable across upgrades.
+models=(CT2000MX500SSD1 CT500BX100SSD1 CT2000MX500SSD1 Samsung_SSD_860_EVO_500GB)
+serials=(2335E870D7BE 1545F0102913 2118E59C4A4F S3Z1NB1KB30251T)
+ids=()
+for i in 0 1 2 3; do ids+=("ata-${models[i]}_${serials[i]}"); done
+
+log() { printf '%s\n' "$*" >&2; }
+[[ -d "$TEXTDIR" && -x /usr/sbin/smartctl && -x /usr/bin/awk ]] || {
+    log 'Required textfile directory, smartctl or awk missing'; exit 1;
+}
+/usr/bin/install -d -m 0700 "$STATE"
+# Held by this process and inherited by smartctl. Also check for a lingering
+# smartctl process before starting another query (e.g. uninterruptible I/O).
+exec 9>"$STATE/lock"
+/usr/bin/flock -n 9 || { log 'Previous invocation still holds lock'; exit 1; }
+if /usr/bin/pgrep -x smartd >/dev/null || /usr/bin/pgrep -x smartctl_export >/dev/null || /usr/bin/pgrep -x smartctl >/dev/null; then
+    log 'Another SMART process is running; no query issued'; exit 1
+fi
+# smartctl_exporter has a long comm name; use systemd status as well.
+for unit in smartmontools.service smartctl_exporter.service; do
+    if /usr/bin/systemctl is-active --quiet "$unit"; then
+        log "$unit is active; no query issued"; exit 1
+    fi
+done
+
+# All runtime data is per-boot. Temporary files never have a .prom suffix.
+work=$(/usr/bin/mktemp -d "$STATE/work.XXXXXX")
+output_tmp=''
+cleanup() { /usr/bin/rm -rf -- "$work"; [[ -z "$output_tmp" ]] || /usr/bin/rm -f -- "$output_tmp"; }
+trap cleanup EXIT
+
+label() { printf 'device="%s",model="%s",serial="%s"' "${ids[$1]}" "${models[$1]}" "${serials[$1]}"; }
+metric() { printf '%s{%s} %s\n' "$1" "$(label "$2")" "$3"; }
+
+# Fixed four-slot round-robin. Accept the old 0..19 state for in-place
+# upgrades; the next write normalizes it to 0..3. Persist BEFORE querying
+# so a killed invocation does not cause an immediate repeat of that device.
+slot=0
+if [[ -f "$STATE/step" ]]; then
+    read -r slot < "$STATE/step"
+    [[ "$slot" =~ ^([0-9]|1[0-9])$ ]] || { log 'Invalid slot state; stop and inspect'; exit 1; }
+    slot=$((slot % 4))
+fi
+printf '%s\n' "$(((slot + 1) % 4))" > "$work/step"
+/usr/bin/mv -fT -- "$work/step" "$STATE/step"
+
+# All attributes below are gauges: raw vendor counts can reset or change
+# semantics across drive/firmware replacements. Missing attributes are omitted.
+# The source sample time is a separate metric, never an exposition timestamp.
+publish() {
+    output_tmp=$(/usr/bin/mktemp "$TEXTDIR/.smart.prom.tmp.XXXXXX")
+    {
+        for name in sample_timestamp_seconds last_attempt_timestamp_seconds query_success query_exit_status poll_enabled poll_interval_seconds temperature_celsius remaining_life_percent wear_index reallocated_sector_count pending_sector_count offline_uncorrectable_count reported_uncorrectable_count crc_error_count power_on_hours power_cycle_count power_loss_raw; do
+            printf '# TYPE smart_%s gauge\n' "$name"
+        done
+        printf '# TYPE smart_metrics_last_run_timestamp_seconds gauge\nsmart_metrics_last_run_timestamp_seconds %s\n' "$(date +%s)"
+        for i in 0 1 2 3; do
+            metric smart_poll_enabled "$i" 1
+            metric smart_poll_interval_seconds "$i" 360
+            [[ ! -f "$STATE/$i.sample" ]] || cat "$STATE/$i.sample"
+            [[ ! -f "$STATE/$i.attempt" ]] || cat "$STATE/$i.attempt"
+        done
+    } > "$output_tmp"
+    chmod 0644 "$output_tmp"
+    /usr/bin/mv -fT -- "$output_tmp" "$OUT"
+    output_tmp=''
+}
+
+device=$BYID/${ids[slot]}
+attempt=$(date +%s)
+record_attempt() {
+    {
+        metric smart_last_attempt_timestamp_seconds "$slot" "$attempt"
+        metric smart_query_success "$slot" "$1"
+        if [[ $# == 2 ]]; then metric smart_query_exit_status "$slot" "$2"; fi
+    } > "$work/attempt"
+    /usr/bin/mv -fT -- "$work/attempt" "$STATE/$slot.attempt"
+}
+record_attempt 0
+if [[ ! -L "$device" || ! -b "$device" ]]; then
+    log "FAIL missing or invalid by-id: $device"
+    publish
+    exit 1
+fi
+log "BEGIN slot=$slot device=${ids[slot]}"
+# A userspace deadline is NOT a guarantee of terminating kernel D-state I/O.
+# No extra -i/-H/-c/-l/-n, no scanning, no retry.
+rc=0
+/usr/bin/timeout --kill-after=5s 40s /usr/sbin/smartctl -d sat -A "$device" > "$work/result.txt" 2> "$work/stderr" || rc=$?
+# Reject command/transport/checksum failures (bits 0..2). Higher SMART bits
+# alone do not invalidate an otherwise usable attribute table.
+if (( (rc & 7) != 0 )); then
+    record_attempt 0 "$rc"
+    log "FAIL device=${ids[slot]} rc=$rc; previous sample retained"
+    [[ ! -s "$work/stderr" ]] || cat "$work/stderr" >&2
+    publish
+    exit 1
+fi
+
+# Parse only the classic ATA attribute table, with LC_ALL=C. Keep the first
+# numeric RAW_VALUE token for temperature (smartctl can append Min/Max text).
+# For other attributes require an unambiguous decimal raw value. Do not
+# infer values from vendor-specific compound formats. No extra hardware read.
+if ! /usr/bin/awk -v model="${models[slot]}" -v sn="${serials[slot]}" \
+    -v labels="$(label "$slot")" -v ts="$(date +%s)" '
+    function uint(s) { return s ~ /^[0-9]+$/ && s + 0 <= 281474976710655 }
+    function pct(s) { return uint(s) && s + 0 <= 100 }
+    function emit(name, v) {
+        if (uint(v)) printf "smart_%s{%s} %.0f\n", name, labels, v + 0
+    }
+    /^Serial Number:[[:space:]]*/ { if ($3 != sn) invalid = 1 }
+    $1 == "ID#" && $2 == "ATTRIBUTE_NAME" && $4 == "VALUE" && $10 == "RAW_VALUE" {
+        if (header) invalid = 1
+        header = 1; in_table = 1; next
+    }
+    in_table && $1 ~ /^[0-9]+$/ {
+        id = $1 + 0
+        if (NF < 10 || id < 1 || id > 254 || seen[id]++ || $3 !~ /^0x[[:xdigit:]]+$/ || $4 !~ /^[0-9]+$/) {
+            invalid = 1; next
+        }
+        norm[id] = $4
+        if (NF == 10 && uint($10)) raw[id] = $10
+        if ((id == 190 || id == 194) && uint($10) && (NF == 10 || $11 ~ /^\(/)) tempraw[id] = $10
+        next
+    }
+    in_table { in_table = 0 }
+    END {
+        tid = (model == "Samsung_SSD_860_EVO_500GB" ? 190 : 194)
+        if (invalid || !header || !(tid in tempraw) || !(5 in raw) || !(199 in raw)) exit 1
+        temp = tempraw[tid] + 0
+        # Known MX500 packed raw temperature: low byte is current Celsius.
+        # Usually smartctl already renders the decoded temperature as text.
+        if (model == "CT2000MX500SSD1" && temp > 255) temp = temp % 256
+        if (temp > 125) exit 1
+        emit("sample_timestamp_seconds", ts)
+        emit("temperature_celsius", sprintf("%.0f", temp))
+        if (model == "CT500BX100SSD1" && pct(raw[169])) emit("remaining_life_percent", raw[169])
+        if (model == "CT2000MX500SSD1") {
+            if (pct(norm[202])) emit("remaining_life_percent", norm[202])
+            if (pct(norm[173])) emit("wear_index", norm[173])
+        }
+        if (model == "Samsung_SSD_860_EVO_500GB" && pct(norm[177])) emit("wear_index", norm[177])
+        emit("reallocated_sector_count", raw[5])
+        emit("pending_sector_count", raw[197])
+        emit("offline_uncorrectable_count", raw[198])
+        emit("reported_uncorrectable_count", raw[187])
+        emit("crc_error_count", raw[199])
+        emit("power_on_hours", raw[9])
+        emit("power_cycle_count", raw[12])
+        lossid = (model == "Samsung_SSD_860_EVO_500GB" ? 235 : (model == "CT500BX100SSD1" ? 192 : 174))
+        emit("power_loss_raw", raw[lossid])
+    }
+' "$work/result.txt" > "$work/sample"; then
+    record_attempt 0 "$rc"
+    log "FAIL invalid attribute data device=${ids[slot]} rc=$rc; previous sample retained"
+    publish
+    exit 1
+fi
+/usr/bin/mv -fT -- "$work/sample" "$STATE/$slot.sample"
+record_attempt 1 "$rc"
+log "END device=${ids[slot]} rc=$rc sample=accepted"
+publish

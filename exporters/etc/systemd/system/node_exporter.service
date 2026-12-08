@@ -1,0 +1,31 @@
+# Managed by: prometheus-host-exporters
+[Unit]
+Description=Prometheus Node Exporter
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=prometheus
+Group=prometheus
+ExecStart=/usr/local/bin/node_exporter --collector.disable-defaults \
+  --collector.cpu --collector.meminfo --collector.diskstats \
+  --collector.filesystem --collector.loadavg --collector.netdev \
+  --collector.stat --collector.time --collector.uname --collector.vmstat \
+  --collector.zfs --collector.textfile \
+  --collector.pressure --collector.cpufreq \
+  --collector.thermal_zone --collector.hwmon \
+  --collector.mdadm --collector.btrfs \
+  --collector.nfs --collector.mountstats \
+  --collector.netstat --collector.netclass \
+  --collector.timex \
+  --collector.filesystem.fs-types-include=^(zfs|btrfs|xfs|ext4|vfat)$ \
+  --collector.textfile.directory=/var/lib/node_exporter/textfile
+Restart=on-failure
+RestartSec=5s
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

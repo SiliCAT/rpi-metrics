@@ -1,0 +1,8 @@
+[Unit]
+Description=Publish Raspberry Pi firmware throttling metrics
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/raspi-throttled-metrics
+TimeoutStartSec=10s

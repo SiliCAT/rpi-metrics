@@ -1,0 +1,19 @@
+# Managed by: prometheus-host-exporters
+[Unit]
+Description=Prometheus ZFS Exporter
+Wants=zfs.target
+After=network-online.target zfs.target
+
+[Service]
+User=prometheus
+Group=prometheus
+ExecStart=/usr/local/bin/zfs_exporter --web.listen-address=:9134
+Restart=on-failure
+RestartSec=5s
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

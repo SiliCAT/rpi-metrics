@@ -1,0 +1,13 @@
+[Unit]
+Description=Collect one SSD SMART attribute sample for Node Exporter
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0022
+ExecStart=/usr/local/bin/smart-metrics
+TimeoutStartSec=60s
+TimeoutStopSec=5s
+KillMode=control-group
+NoNewPrivileges=yes

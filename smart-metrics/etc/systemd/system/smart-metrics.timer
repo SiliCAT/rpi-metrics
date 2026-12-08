@@ -1,0 +1,11 @@
+[Unit]
+Description=Advance one SMART polling slot every 90 seconds
+
+[Timer]
+OnActiveSec=1s
+OnUnitActiveSec=90s
+AccuracySec=1s
+Unit=smart-metrics.service
+
+[Install]
+WantedBy=timers.target
