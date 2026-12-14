@@ -18,7 +18,7 @@ for file in "$EXEC" "$UNITDIR/$SERVICE" "$UNITDIR/$TIMER"; do
     [[ -f ".$file" ]] || fail "Missing source: .$file"
     [[ ! -L "$file" && ( ! -e "$file" || -f "$file" ) ]] || fail "Unexpected target: $file"
 done
-for bin in /usr/bin/timeout /usr/bin/cat /usr/bin/mktemp; do
+for bin in /usr/bin/timeout /usr/bin/cat /usr/bin/mktemp /usr/local/bin/raspi-throttled-query; do
     [[ -x "$bin" ]] || fail "Missing $bin"
 done
 [[ -d "$TEXTDIR" ]] || fail 'Existing textfile directory missing'

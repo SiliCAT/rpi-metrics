@@ -9,7 +9,14 @@ if (( $# != 0 && $# != 2 )); then
     echo 'Usage: raspi-throttled-metrics [input-file output-file]' >&2
     exit 2
 fi
-src=${1:-/sys/kernel/raspi-throttled/throttled}
+read_raw() {
+    if (( $# == 0 )); then
+        timeout -k 1s 4s /usr/local/bin/raspi-throttled-query
+    else
+        timeout -k 1s 4s cat -- "$1" 2>/dev/null
+    fi
+}
+
 dst=${2:-/var/lib/node_exporter/textfile/raspi_throttled.prom}
 dir=$(dirname -- "$dst")
 
@@ -21,7 +28,7 @@ conditions=(under_voltage arm_frequency_capped throttled soft_temperature_limit)
 {
     printf '# HELP raspi_throttled_read_success Whether the most recent firmware query succeeded.\n'
     printf '# TYPE raspi_throttled_read_success gauge\n'
-    if raw=$(timeout -k 1s 4s cat -- "$src" 2>/dev/null) && [[ $raw =~ ^0x[0-9a-f]{8}$ ]]; then
+    if raw=$(read_raw "$@") && [[ $raw =~ ^0x[0-9a-f]{8}$ ]]; then
         value=$((16#${raw:2}))
         printf 'raspi_throttled_read_success 1\n'
         printf '# HELP raspi_throttled_raw Raw 32-bit firmware status word.\n'

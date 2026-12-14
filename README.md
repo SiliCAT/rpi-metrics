@@ -13,7 +13,7 @@ Raspi4 宿主机监控组件的独立交付与组合部署底本（Debian / syst
 
 本项目源于 Raspi4 的实际运维需求：现有 USB/SATA 环境中的 Crucial BX100 在社区原版 smartctl_exporter 的采集方式下存在 SMART 查询阻塞和存储链路异常风险，故以受控单盘错峰轮询替代原版 Exporter。四盘等频采集已在此前实机运行中得到验证，设备调度不再特殊对待 BX100，数据解析仍保留型号差异。
 
-本仓库目前包含本机特定磁盘 by-id、LVM 池名和 Raspberry Pi sysfs 接口，并非无需适配的通用 Linux 安装包。换机或更换硬件须先审核对应组件的固定配置。
+本仓库目前包含本机特定磁盘 by-id、LVM 池名和 Raspberry Pi 用户态固件查询接口，并非无需适配的通用 Linux 安装包。换机或更换硬件须先审核对应组件的固定配置。
 
 ## 2. 组件总览
 
@@ -92,7 +92,7 @@ rpi-metrics/
 | Exporters | 适配目标架构及现有 Service 参数的 node_exporter、zfs_exporter；OpenZFS 工具 zpool / zfs；端口 9100、9134 可用 |
 | LVM | dmsetup、awk、timeout；两个预期 thin pool：default/IncusThinPool、pogobulk/IncusThinPool |
 | SMART | smartmontools（smartctl）、awk、flock、timeout、pgrep；四块固定 ATA by-id 设备；旧 smartctl_exporter 已退役或可由 Exporters 安装器安全退役 |
-| Throttled | timeout、cat、mktemp；内核提供 /sys/kernel/raspi-throttled/throttled |
+| Throttled | timeout、cat、mktemp；兼容的 /dev/vchiq；管理员预先安装 /usr/local/bin/raspi-throttled-query（独立交付，不由本仓库安装或卸载） |
 
 部署前确认目标文件归属、现有硬件配置和备份。不要并发执行安装、卸载、人工启动等管理操作。
 
@@ -294,6 +294,6 @@ SMART 首次完整采样约需 4.5 分钟加查询耗时；至少观察一个完
 - [Exporters：外部二进制准备、安装、旧版迁移与卸载](exporters/README.md)
 - [LVM：固定 thin pool、指标和验收](lvm-metrics/README.md)
 - [SMART：BX100 需求背景、受控采集、指标契约及回归验收](smart-metrics/README.md)
-- [Throttled：内核接口、状态位与验收](throttled-metrics/README.md)
+- [Throttled：用户态查询接口、状态位与验收](throttled-metrics/README.md)
 
 当前 D01–D06 为部署代码及文档阶段；D07 整体回归验收尚待完成，包括独立安装/升级/卸载、全新系统 PROFILE 部署、指标交付及重启验证。此前的单项实机经验不等于新版整体部署已通过实机验收。
